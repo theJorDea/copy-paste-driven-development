@@ -1,42 +1,88 @@
-"""Проверка контракта consumer и overflow confirm на реальном RabbitMQ."""
+"""Обработчик FastStream и publisher nack на реальном RabbitMQ."""
+
+from unittest.mock import AsyncMock, Mock
 
 import pytest
-from faststream import AckPolicy
-from faststream.rabbit import RabbitBroker, RabbitQueue, TestRabbitBroker
+from faststream.rabbit import RabbitBroker, RabbitMessage, RabbitQueue, TestRabbitBroker
+from faststream.rabbit.schemas import Channel
+from testcontainers.core.container import DockerContainer
+from testcontainers.core.wait_strategies import LogMessageWaitStrategy
+
+from health import worker
+from health.messaging import TASK_QUEUE, QueuePublishRejectedError, publish_task
 
 
 @pytest.mark.asyncio
-async def test_handler_receives_task_and_acks_on_success() -> None:
-    broker = RabbitBroker()
-    queue = RabbitQueue("test.inference.tasks", durable=False, auto_delete=True)
+async def test_worker_acks_only_after_writing_result(monkeypatch) -> None:
+    pool = Mock()
+    connection = AsyncMock()
+    pool.acquire.return_value = AsyncMock()
+    pool.acquire.return_value.__aenter__.return_value = connection
+    connection.transaction = Mock(return_value=AsyncMock())
+    connection.fetchval.side_effect = ["PENDING", 1.0]
+    model = Mock()
+    model.predict.return_value = {"image_width": 1, "image_height": 1, "detections": []}
+    monkeypatch.setattr(worker, "open_image", Mock(return_value=MockImage()))
+    monkeypatch.setenv("INFERENCE_SECONDS", "0")
 
-    @broker.subscriber(queue, ack_policy=AckPolicy.ACK)
-    async def handle_task(message: dict) -> None:
-        assert message["task_id"] == "task-1"
+    async def ack(_message):
+        assert "UPDATE tasks" in connection.fetchval.await_args.args[0]
 
-    async with TestRabbitBroker(broker) as test_broker:
-        await test_broker.publish({"task_id": "task-1"}, queue=queue)
-        handle_task.mock.assert_called_once_with({"task_id": "task-1"})
+    monkeypatch.setattr(RabbitMessage, "ack", ack)
+    for key, value in {
+        "pool": pool,
+        "model": model,
+        "model_version": "1",
+        "model_alias": "champion",
+    }.items():
+        worker.broker.context.set_global(key, value)
+    try:
+        async with TestRabbitBroker(worker.broker) as test_broker:
+            await test_broker.publish(
+                {"task_id": "task-1", "image_base64": "YQ=="},
+                queue=TASK_QUEUE,
+            )
+        model.predict.assert_called_once()
+    finally:
+        for key in ("pool", "model", "model_version", "model_alias"):
+            worker.broker.context.reset_global(key)
+
+
+class MockImage:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        pass
+
+    def convert(self, _mode):
+        return self
 
 
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_bounded_rabbit_queue_negative_confirms_overflow() -> None:
-    from testcontainers.rabbitmq import RabbitMqContainer
-
-    with RabbitMqContainer("rabbitmq:4.1-management") as rabbitmq:
-        broker = RabbitBroker(rabbitmq.get_connection_url())
+    container = (
+        DockerContainer("rabbitmq:4.1.8-management")
+        .with_env("RABBITMQ_DEFAULT_USER", "lab")
+        .with_env("RABBITMQ_DEFAULT_PASS", "lab")
+        .with_exposed_ports(5672)
+        .waiting_for(LogMessageWaitStrategy("Server startup complete"))
+    )
+    with container:
+        host = container.get_container_host_ip()
+        port = container.get_exposed_port(5672)
         queue = RabbitQueue(
             "test.bounded.tasks",
             durable=False,
             auto_delete=True,
             arguments={"x-max-length": 1, "x-overflow": "reject-publish"},
         )
-        try:
-            await broker.connect()
+        async with RabbitBroker(
+            f"amqp://lab:lab@{host}:{port}/",
+            default_channel=Channel(on_return_raises=True),
+        ) as broker:
             await broker.declare_queue(queue)
-            await broker.publish("first", queue=queue, persistent=True)
-            confirmation = await broker.publish("second", queue=queue, persistent=True)
-            assert type(confirmation).__name__ in {"Nack", "Basic.Nack"}
-        finally:
-            await broker.stop()
+            await publish_task(broker, {"task_id": "first"}, queue, {})
+            with pytest.raises(QueuePublishRejectedError):
+                await publish_task(broker, {"task_id": "second"}, queue, {})

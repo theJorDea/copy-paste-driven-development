@@ -21,8 +21,6 @@ scrape_configs:
     params:
       family: [queue_coarse_metrics, queue_consumer_count]
     static_configs: [{targets: ["rabbitmq:15692"]}]
-  - job_name: cadvisor
-    static_configs: [{targets: ["cadvisor:8080"]}]
   - job_name: pushgateway
     honor_labels: true
     static_configs: [{targets: ["pushgateway:9091"]}]

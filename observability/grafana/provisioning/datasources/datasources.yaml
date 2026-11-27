@@ -14,9 +14,9 @@ datasources:
     jsonData:
       derivedFields:
         - name: trace_id
-          matcherRegex: '"trace_id":"([a-f0-9]+)"'
+          matcherRegex: '"trace_id"\s*:\s*"([a-f0-9]{32})"'
           datasourceUid: tempo
-          url: '${__value.raw}'
+          url: '$${__value.raw}'
           urlDisplayLabel: View trace
   - name: Tempo
     uid: tempo
@@ -28,9 +28,10 @@ datasources:
         datasourceUid: loki
         spanStartTimeShift: 1h
         spanEndTimeShift: 1h
-        filterByTraceID: true
+        filterByTraceID: false
         filterBySpanID: false
-        tags: [{key: service.name, value: service}]
+        customQuery: true
+        query: '{service=~".+"} | json | trace_id="$${__span.traceId}"'
   - name: Alertmanager
     uid: alertmanager
     type: alertmanager

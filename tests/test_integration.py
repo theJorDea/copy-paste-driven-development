@@ -32,6 +32,8 @@ def stack(tmp_path_factory, pytestconfig):
         "  app:\n"
         '    ports: !override ["127.0.0.1::8000"]\n'
         "    environment:\n      MLFLOW_TRACKING_URI: http://mlflow:5000\n"
+        '      TASKS_ENABLED: "false"\n'
+        "    depends_on: !override {postgres: {condition: service_healthy}}\n"
         "  postgres:\n"
         '    ports: !override ["127.0.0.1::5432"]\n'
         "  mlflow:\n"

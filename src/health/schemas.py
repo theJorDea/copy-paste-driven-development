@@ -43,6 +43,7 @@ class TaskRequest(BaseModel):
     """Изображение в base64 для асинхронной пакетной обработки."""
 
     image_base64: str = Field(min_length=1, max_length=14_000_000)
+    filename: str = "upload"
 
 
 class TaskAccepted(BaseModel):

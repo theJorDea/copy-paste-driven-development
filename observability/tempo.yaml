@@ -19,4 +19,4 @@ storage:
       version: vParquet4
 compactor:
   compaction:
-    block_retention: 168h
+    block_retention: 48h

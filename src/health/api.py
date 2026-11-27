@@ -6,14 +6,14 @@ import logging
 import uuid
 from importlib.metadata import version
 from io import BytesIO
-from time import perf_counter
+from time import perf_counter, time
 
 import asyncpg
 from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile, status
-from opentelemetry import propagate, trace
 from PIL import Image, UnidentifiedImageError
 from PIL.Image import open as open_image
 
+from health.messaging import QueuePublishRejectedError, publish_task
 from health.schemas import (
     DataBaseResponse,
     HealthStatusResponse,
@@ -29,11 +29,6 @@ router = APIRouter()
 APP_VERSION = version("mlops-health-service")
 MAX_IMAGE_SIZE = 10 * 1024 * 1024
 logger = logging.getLogger(__name__)
-tracer = trace.get_tracer(__name__)
-
-
-class QueuePublishRejectedError(Exception):
-    """RabbitMQ negatively confirmed a publish because bounded capacity was full."""
 
 
 @router.get("/healthz")
@@ -167,34 +162,22 @@ async def submit_task(payload: TaskRequest, request: Request, response: Response
                 await connection.execute(
                     "INSERT INTO tasks(task_id,status) VALUES($1,'PENDING')", task_id
                 )
-                try:
-                    with tracer.start_as_current_span("publish task"):
-                        headers: dict[str, str] = {"task_id": task_id}
-                        propagate.inject(headers)
-                        confirmation = await broker.publish(
-                            {
-                                "task_id": task_id,
-                                "image_base64": payload.image_base64,
-                                "attempt": 0,
-                            },
-                            queue=request.app.state.task_queue,
-                            correlation_id=task_id,
-                            headers=headers,
-                            persistent=True,
-                            mandatory=True,
-                        )
-                        if confirmation is False or type(confirmation).__name__ in {
-                            "Nack",
-                            "Reject",
-                        }:
-                            raise RuntimeError("RabbitMQ negatively confirmed the publish")
-                except Exception as exc:
-                    raise QueuePublishRejectedError from exc
+                await publish_task(
+                    broker,
+                    {
+                        "task_id": task_id,
+                        "image_base64": payload.image_base64,
+                        "attempt": 0,
+                        "filename": payload.filename,
+                        "submitted_at": time(),
+                    },
+                    request.app.state.task_queue,
+                    {"task_id": task_id},
+                )
+        logger.info("task_accepted")
     except QueuePublishRejectedError as exc:
         # A negative publisher confirm is the queue's reject-publish backpressure signal.
-        logger.warning(
-            "task_publish_rejected", extra={"task_id": task_id, "error_type": type(exc).__name__}
-        )
+        logger.warning("task_publish_rejected", extra={"error_type": type(exc).__name__})
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         response.headers["Retry-After"] = str(request.app.state.retry_after_seconds)
         raise HTTPException(
@@ -219,12 +202,10 @@ async def process_upload(
         raise HTTPException(400, "Empty image")
     if len(content) > MAX_IMAGE_SIZE:
         raise HTTPException(413, "Image is too large")
-    try:
-        with open_image(BytesIO(content)) as source:
-            source.verify()
-    except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
-        raise HTTPException(400, "Invalid image file") from None
-    payload = TaskRequest(image_base64=base64.b64encode(content).decode("ascii"))
+    payload = TaskRequest(
+        image_base64=base64.b64encode(content).decode("ascii"),
+        filename=file.filename or "upload",
+    )
     return await submit_task(payload, request, response)
 
 

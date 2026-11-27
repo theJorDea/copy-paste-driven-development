@@ -4,6 +4,8 @@ import json
 import logging
 import os
 import re
+import socket
+import sys
 from contextvars import ContextVar
 from datetime import UTC, datetime
 
@@ -30,6 +32,7 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "message": _redact_secrets(record.getMessage()),
             "service.name": os.getenv("OTEL_SERVICE_NAME", "api"),
+            "env": os.getenv("ENVIRONMENT", "development"),
         }
         span_context = trace.get_current_span().get_span_context()
         if span_context.is_valid:
@@ -38,7 +41,7 @@ class JsonFormatter(logging.Formatter):
         task_id = task_id_context.get()
         if task_id:
             payload["task_id"] = task_id
-        for key in ("task_id", "trace_id", "span_id", "error_type", "attempt"):
+        for key in ("error_type", "attempt", "model_alias", "model_version"):
             if hasattr(record, key):
                 payload[key] = getattr(record, key)
         if record.exc_info:
@@ -51,28 +54,30 @@ def configure_telemetry(service_name: str | None = None) -> None:
     if _configured:
         return
     level = os.getenv("LOG_LEVEL", "INFO").upper()
-    handler = logging.StreamHandler()
+    os.environ.setdefault("OTEL_SERVICE_NAME", service_name or "api")
+    handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(JsonFormatter())
     root = logging.getLogger()
     root.handlers.clear()
     root.addHandler(handler)
     root.setLevel(level)
+    logging.captureWarnings(True)
+    logging.getLogger("uvicorn.access").disabled = True
     for name in ("uvicorn", "uvicorn.error", "uvicorn.access", "faststream", "asyncpg", "mlflow"):
         library_logger = logging.getLogger(name)
         library_logger.setLevel(level)
         for library_handler in library_logger.handlers:
             library_handler.setFormatter(JsonFormatter())
-    resource = Resource.create(
-        {
-            "service.name": service_name or os.getenv("OTEL_SERVICE_NAME", "api"),
-            "service.version": os.getenv("SERVICE_VERSION", "0.1.0"),
-            "deployment.environment.name": os.getenv("ENVIRONMENT", "development"),
-            "service.instance.id": os.getenv("HOSTNAME", "local"),
-        }
-    )
-    provider = TracerProvider(resource=resource)
-    endpoint = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
-    if endpoint:
-        provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint)))
-    trace.set_tracer_provider(provider)
+    # Низкоуровневый DEBUG AMQP включает байты payload.
+    for name in ("aio_pika", "aiormq"):
+        logging.getLogger(name).setLevel(logging.WARNING)
     _configured = True
+    endpoint = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+    if not endpoint or os.getenv("OTEL_SDK_DISABLED", "").lower() == "true":
+        return
+    resource = Resource.create()
+    if "service.instance.id" not in resource.attributes:
+        resource = resource.merge(Resource({"service.instance.id": socket.gethostname()}))
+    provider = TracerProvider(resource=resource)
+    provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint, timeout=2)))
+    trace.set_tracer_provider(provider)
