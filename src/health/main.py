@@ -84,6 +84,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(lifespan=lifespan)
 app.include_router(router)
 Instrumentator(
+    should_group_status_codes=False,
     excluded_handlers=["/healthz", "/metrics"],
 ).instrument(
     latency_lowr_buckets=(0.005, 0.02, 0.05, 0.1, 0.25, 0.5, 1, 3),

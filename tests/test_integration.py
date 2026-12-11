@@ -1,4 +1,4 @@
-"""Проверки настоящего образа приложения и PostgreSQL через Docker Compose."""
+"""Проверки Docker-образа приложения с PostgreSQL, MLflow и RabbitMQ."""
 
 import asyncio
 import json
@@ -13,6 +13,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from prometheus_client.parser import text_string_to_metric_families
 
 import mlflow
 from health.main import app
@@ -32,8 +33,17 @@ def stack(tmp_path_factory, pytestconfig):
         "  app:\n"
         '    ports: !override ["127.0.0.1::8000"]\n'
         "    environment:\n      MLFLOW_TRACKING_URI: http://mlflow:5000\n"
-        '      TASKS_ENABLED: "false"\n'
-        "    depends_on: !override {postgres: {condition: service_healthy}}\n"
+        '      TASKS_ENABLED: "true"\n'
+        '      TASK_QUEUE_LIMIT: "1"\n'
+        '      TASKS_BACKPRESSURE_ENABLED: "true"\n'
+        '      INFERENCE_SECONDS: "0.5"\n'
+        '      RETRY_AFTER_SECONDS: ""\n'
+        "      RABBITMQ_URL: amqp://app:app-local@rabbitmq:5672/\n"
+        "  rabbitmq:\n"
+        "    ports: !override []\n"
+        "    environment:\n"
+        "      RABBITMQ_DEFAULT_USER: app\n"
+        "      RABBITMQ_DEFAULT_PASS: app-local\n"
         "  postgres:\n"
         '    ports: !override ["127.0.0.1::5432"]\n'
         "  mlflow:\n"
@@ -92,7 +102,7 @@ def stack(tmp_path_factory, pytestconfig):
                 timeout=600,
             )
         else:
-            compose("build", timeout=600)
+            compose("build", "app", timeout=600)
         compose(
             "up", "--detach", "--wait", "--wait-timeout", "120", "postgres", "mlflow", timeout=180
         )
@@ -256,3 +266,37 @@ def test_container_reports_database_outage_and_recovery(stack):
     response = httpx.get(f"{url}/api/v1/health", timeout=10)
     assert response.status_code == 200
     assert response.json()["status"] == "healthy"
+
+
+def test_process_returns_503_and_rolls_back_when_queue_is_full(stack):
+    compose, _, dsn = stack
+    url = f"http://{compose('port', 'app', '8000')}"
+    image = BytesIO()
+    Image.new("RGB", (32, 24)).save(image, format="PNG")
+
+    # Без потребителя первая принятая задача остаётся в очереди до конца теста.
+    with httpx.Client(base_url=url, timeout=10) as client:
+        files = {"file": ("image.png", image.getvalue(), "image/png")}
+        accepted = client.post("/process", files=files)
+        assert accepted.status_code == 202
+        rejected = client.post("/process", files=files)
+        assert rejected.status_code == 503
+        assert rejected.headers["Retry-After"] == "1"
+        metrics = client.get("/metrics")
+        metrics.raise_for_status()
+
+    async def tasks():
+        connection = await asyncpg.connect(dsn, timeout=5)
+        try:
+            return await connection.fetch("SELECT task_id, status FROM tasks")
+        finally:
+            await connection.close()
+
+    assert [tuple(row) for row in asyncio.run(tasks())] == [(accepted.json()["task_id"], "PENDING")]
+    statuses = {
+        sample.labels["status"]: sample.value
+        for family in text_string_to_metric_families(metrics.text)
+        for sample in family.samples
+        if sample.name == "http_requests_total" and sample.labels.get("handler") == "/process"
+    }
+    assert statuses == {"202": 1, "503": 1}

@@ -99,7 +99,6 @@
       "gridPos": {"x": 0, "y": 16, "w": 12, "h": 8},
       "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": [{"matcher": {"id": "byName", "options": "DLQ (сообщения)"}, "properties": [{"id": "unit", "value": "short"}, {"id": "custom.axisPlacement", "value": "right"}]}]},
       "targets": [
-        {"expr": "sum(rate(http_requests_total{status=\"503\"}[1m]))", "legendFormat": "API 503", "refId": "A"},
         {"expr": "sum(rate(pipeline_source_overload_total[1m]))", "legendFormat": "nack источнику", "refId": "B"},
         {"expr": "rate(pipeline_worker_retries_total[1m])", "legendFormat": "worker retries", "refId": "C"},
         {"expr": "max(rabbitmq_detailed_queue_messages_ready{queue=\"inference.tasks.dlq\"})", "legendFormat": "DLQ (сообщения)", "refId": "D"}
@@ -138,6 +137,17 @@
       "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
       "targets": [
         {"expr": "histogram_quantile(0.95, sum by (le) (rate(pipeline_source_wait_seconds_bucket[5m])))", "legendFormat": "p95 backoff", "refId": "A"}
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Доля ответов 503 при постановке задач",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 0, "y": 32, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100}, "overrides": []},
+      "targets": [
+        {"expr": "100 * (sum(rate(http_requests_total{method=\"POST\",handler=~\"/process|/api/v1/tasks\",status=\"503\"}[1m])) or vector(0)) / (sum(rate(http_requests_total{method=\"POST\",handler=~\"/process|/api/v1/tasks\"}[1m])) > 0)", "legendFormat": "503", "refId": "A"}
       ]
     }
   ]
