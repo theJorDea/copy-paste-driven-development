@@ -269,8 +269,10 @@ def test_container_reports_database_outage_and_recovery(stack):
 
 
 def test_process_returns_503_and_rolls_back_when_queue_is_full(stack):
-    compose, _, dsn = stack
+    compose, _, _ = stack
     url = f"http://{compose('port', 'app', '8000')}"
+    db_address = compose("port", "postgres", "5432")
+    dsn = f"postgresql://postgres:postgres@{db_address}/mlops"
     image = BytesIO()
     Image.new("RGB", (32, 24)).save(image, format="PNG")
 
