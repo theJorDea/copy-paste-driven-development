@@ -81,7 +81,7 @@ def main() -> None:
             model.add_callback("on_fit_epoch_end", log_epoch)
             start = perf_counter()
             if args.resume_from:
-                model.train(resume=True)
+                model.train(resume=True, workers=args.workers)
             else:
                 model.train(
                     data=str(DATASET_CONFIG),

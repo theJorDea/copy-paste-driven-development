@@ -116,6 +116,10 @@ uv run --locked --group train python -X utf8 -m scripts.train --name baseline-n6
 `final/precision`, `final/recall`, время обучения `train_seconds`.
 У восстановленного baseline время исходного обучения смотреть в `training/results.csv`.
 
+[Отчёт по практике MLflow](docs/mlflow/README.md) содержит итоговое сравнение
+трёх разрешений, EDA, метрики по классам и порядок показа на защите.
+По результатам валидации baseline 640 остаётся `champion`.
+
 В артефактах каждого запуска находятся `model_weights/best.pt`, история
 обучения, `validation/per_class_metrics.csv`, confusion matrix, PR-кривая
 и примеры предсказаний. Они помогают увидеть, какие классы модель путает

@@ -1,5 +1,6 @@
 """Анализ разметки VisDrone и сохранение метрик и графиков в MLflow."""
 
+import os
 from collections import Counter
 from pathlib import Path
 
@@ -122,7 +123,7 @@ plt.xticks(rotation=45, ha="right")
 fig.tight_layout()
 
 # Все результаты EDA сохраняются в один эксперимент локального MLflow.
-mlflow.set_tracking_uri("http://localhost:5000")
+mlflow.set_tracking_uri(os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000"))
 mlflow.set_experiment("visdrone-eda")
 
 # Логарифмическая шкала позволяет сравнить маленькие и большие рамки.
